@@ -1,4 +1,4 @@
-"""Main entrypoint for the real-time edge detection and trading system.
+"""Main entrypoint for the real-time edge detection and paper trading system.
 
 Wires together all components end-to-end:
   Market Discovery → WS Client → Kafka → Edge Detection → Logging/Alerts/Orders
@@ -7,7 +7,8 @@ Consumer groups:
   - rt-edge:      kalshi.ticks  → EdgeProcessor → produce EdgeEvent
   - rt-trade-log: edges         → TradeLogger → periodic DuckDB flush
   - rt-alerts:    edges         → TelegramBot (non-rejected, high confidence)
-  - rt-orders:    edges         → OrderManager (non-rejected → paper/live order)
+  - rt-orders:    edges         → OrderManager (checks → paper order)
+  - rt-lifecycle: kalshi.lifecycle → OrderManager (settlement)
 
 Background loops:
   - Market discovery (configurable interval, default 5 min)
@@ -18,15 +19,23 @@ Background loops:
 from __future__ import annotations
 
 import asyncio
-import math
 import signal
+from collections.abc import Callable
+from decimal import Decimal
 from pathlib import Path
 
 from sports_pipeline.config import get_settings
-from sports_pipeline.constants import TOPIC_EDGES, TOPIC_TICKS
+from sports_pipeline.constants import TOPIC_EDGES, TOPIC_LIFECYCLE, TOPIC_TICKS
 from sports_pipeline.realtime.alerts.telegram_bot import TelegramBot
+from sports_pipeline.realtime.config import FeeConfig
 from sports_pipeline.realtime.discovery import DiscoveredMarket, MarketDiscoveryService
-from sports_pipeline.realtime.events import BaseEvent, EdgeEvent, OrderRequestEvent, TickEvent
+from sports_pipeline.realtime.events import (
+    BaseEvent,
+    EdgeEvent,
+    LifecycleEvent,
+    OrderRequestEvent,
+    TickEvent,
+)
 from sports_pipeline.realtime.execution.kalshi_rest import AsyncKalshiClient
 from sports_pipeline.realtime.execution.order_manager import OrderManager
 from sports_pipeline.realtime.kafka.consumer import KafkaEventConsumer
@@ -35,6 +44,7 @@ from sports_pipeline.realtime.kafka.topics import TOPIC_CONFIGS
 from sports_pipeline.realtime.logging.trade_logger import TradeLogger
 from sports_pipeline.realtime.model_loader import ModelCacheLoader
 from sports_pipeline.realtime.processors.edge_processor import EdgeProcessor, ModelCache
+from sports_pipeline.realtime.sizing.fee_model import fee_per_contract
 from sports_pipeline.realtime.websocket.client import KalshiWebSocketClient
 from sports_pipeline.utils.logging import get_logger, setup_logging
 
@@ -73,24 +83,22 @@ async def create_topics(bootstrap_servers: str) -> None:
 def edge_to_order_request(
     edge: EdgeEvent,
     bankroll: float,
+    max_contracts: int | None = None,
+    fees: FeeConfig | None = None,
 ) -> OrderRequestEvent | None:
-    """Convert a non-rejected EdgeEvent to an OrderRequestEvent.
+    """Size an accepted edge. Returns None if it is rejected or buys no whole contract.
 
-    Returns None if the edge is rejected or kelly sizing yields 0 contracts.
+    A contract costs its price in dollars (plus fee) and pays $1, so the number of contracts is
+    the dollars to stake divided by that cost, rounded down.
     """
-    if edge.rejected or edge.kelly_fraction <= 0:
+    if edge.rejected or edge.kelly_fraction <= 0 or not 0 < edge.entry_price < 1:
         return None
 
-    # Price in cents for the suggested side
-    if edge.suggested_side == "yes":
-        price_cents = round(edge.market_prob * 100)
-    else:
-        price_cents = round((1.0 - edge.market_prob) * 100)
-
-    price_cents = max(1, min(99, price_cents))
-
-    # Size: floor(kelly_fraction × bankroll / price_cents)
-    count = int(math.floor(edge.kelly_fraction * bankroll / price_cents))
+    cost = edge.entry_price + fee_per_contract(edge.entry_price, fees or FeeConfig())
+    stake = Decimal(str(edge.kelly_fraction)) * Decimal(str(bankroll))
+    count = int(stake / Decimal(str(cost)))
+    if max_contracts is not None:
+        count = min(count, max_contracts)
     if count < 1:
         return None
 
@@ -98,10 +106,19 @@ def edge_to_order_request(
         ticker=edge.ticker,
         side=edge.suggested_side,
         action="buy",
-        price=float(price_cents),
+        price=round(edge.entry_price * 100, 4),
         count=count,
         source="edge_processor",
     )
+
+
+def install_shutdown_handlers(loop: asyncio.AbstractEventLoop, stop: Callable[[], None]) -> None:
+    """Call ``stop`` on Ctrl+C or SIGTERM, including on Windows."""
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop)
+        except NotImplementedError:  # Windows
+            signal.signal(sig, lambda *_: loop.call_soon_threadsafe(stop))
 
 
 async def main() -> None:
@@ -114,7 +131,7 @@ async def main() -> None:
         "rt_starting",
         kafka=rt.kafka.bootstrap_servers,
         ws_url=rt.websocket.url,
-        paper_mode=rt.paper_mode,
+        mode="paper",
     )
 
     # -- Create Kafka topics --
@@ -141,11 +158,8 @@ async def main() -> None:
     telegram_bot = TelegramBot(rt.telegram)
     await telegram_bot.start()
 
-    order_manager = OrderManager(
-        client=rest_client,
-        risk_config=rt.risk,
-        paper_mode=rt.paper_mode,
-    )
+    # No gateway argument: paper trading. There is no live gateway to pass.
+    order_manager = OrderManager(risk_config=rt.risk, fees=rt.fees)
 
     # -- Discovery + model loader --
     discovery_service = MarketDiscoveryService(
@@ -163,6 +177,7 @@ async def main() -> None:
         private_key_path=settings.kalshi_private_key_path,
         producer=producer,
         tickers=[],
+        on_disconnect=order_manager.on_disconnect,
     )
 
     # -- Handler functions --
@@ -170,8 +185,14 @@ async def main() -> None:
         """Tick → EdgeProcessor → produce EdgeEvent to Kafka."""
         if not isinstance(event, TickEvent):
             return
+        order_manager.update_quote(event)
         edge_event = edge_processor.evaluate(event)
         await producer.send(TOPIC_EDGES, edge_event, key=edge_event.ticker)
+
+    async def handle_lifecycle(event: BaseEvent) -> None:
+        """Market settled or closed: book the result."""
+        if isinstance(event, LifecycleEvent):
+            order_manager.handle_lifecycle(event)
 
     async def handle_edge_for_log(event: BaseEvent) -> None:
         """EdgeEvent → TradeLogger buffer."""
@@ -194,7 +215,12 @@ async def main() -> None:
             return
         if event.rejected:
             return
-        order_req = edge_to_order_request(event, bankroll=rt.bankroll)
+        order_req = edge_to_order_request(
+            event,
+            bankroll=rt.bankroll,
+            max_contracts=rt.risk.max_position_per_market,
+            fees=rt.fees,
+        )
         if order_req:
             await order_manager.handle_order_request(order_req)
 
@@ -206,6 +232,14 @@ async def main() -> None:
         handler=handle_tick,
     )
     await edge_consumer.start()
+
+    lifecycle_consumer = KafkaEventConsumer(
+        config=rt.kafka,
+        topics=[TOPIC_LIFECYCLE],
+        group_id="rt-lifecycle",
+        handler=handle_lifecycle,
+    )
+    await lifecycle_consumer.start()
 
     log_consumer = KafkaEventConsumer(
         config=rt.kafka,
@@ -291,14 +325,13 @@ async def main() -> None:
         log.info("rt_shutdown_signal")
         shutdown_event.set()
 
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, handle_signal)
+    install_shutdown_handlers(asyncio.get_running_loop(), handle_signal)
 
     # -- Launch all tasks --
     tasks = [
         asyncio.create_task(ws_client.start(), name="ws_client"),
         asyncio.create_task(edge_consumer.consume(), name="edge_consumer"),
+        asyncio.create_task(lifecycle_consumer.consume(), name="lifecycle_consumer"),
         asyncio.create_task(log_consumer.consume(), name="log_consumer"),
         asyncio.create_task(alert_consumer.consume(), name="alert_consumer"),
         asyncio.create_task(order_consumer.consume(), name="order_consumer"),
@@ -307,10 +340,18 @@ async def main() -> None:
         asyncio.create_task(trade_log_flush_loop(), name="trade_log_flush_loop"),
     ]
 
+    def on_task_done(task: asyncio.Task) -> None:
+        if not task.cancelled() and task.exception() is not None:
+            order_manager.kill_switch.trip(f"{task.get_name()} crashed: {task.exception()!r}")
+            shutdown_event.set()
+
+    for task in tasks:
+        task.add_done_callback(on_task_done)
+
     log.info(
         "rt_running",
         tasks=len(tasks),
-        paper_mode=rt.paper_mode,
+        mode="paper",
         bankroll=rt.bankroll,
     )
 
@@ -334,6 +375,7 @@ async def main() -> None:
     # Cleanup
     await ws_client.stop()
     await edge_consumer.stop()
+    await lifecycle_consumer.stop()
     await log_consumer.stop()
     await alert_consumer.stop()
     await order_consumer.stop()

@@ -1,5 +1,8 @@
 # Architecture
 
+> Older design notes, partly out of date. The [README](../README.md) says what works; the
+> system only paper trades.
+
 System design overview for the sports prediction markets pipeline.
 
 ## Medallion Architecture

@@ -1,5 +1,8 @@
 # Probability Models
 
+> Older design notes, partly out of date. The [README](../README.md) says what works; the
+> system only paper trades.
+
 Statistical models for predicting sports outcomes and detecting market mispricings.
 
 ## Model Hierarchy
@@ -278,10 +281,10 @@ Maximum at p=0.50 (1 bit). Markets near 0 or 1 have low entropy and little infor
 **File:** `realtime/sizing/fee_model.py`
 
 ```
-tradable_edge = raw_edge - (taker_fee_cents / 100) - (slippage_cents / 100)
+tradable_edge = raw_edge - taker_fee_coefficient x price x (1 - price) - slippage_cents / 100
 ```
 
-Default fees: 7c taker fee + 1c slippage = 8% total cost.
+Default costs at a 50 cent price: 1.75 cents of fee and 1 cent of slippage.
 
 A trade is worthwhile when `tradable_edge >= min_tradable_edge` (default 3%).
 

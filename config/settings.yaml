@@ -71,9 +71,6 @@ realtime:
     url: "wss://api.elections.kalshi.com/trade-api/ws/v2"
     channels:
       - "ticker"
-      - "trade"
-      - "orderbook_delta"
-      - "fill"
       - "market_lifecycle_v2"
     reconnect_delay_initial: 1.0
     reconnect_delay_max: 60.0
@@ -98,14 +95,13 @@ realtime:
     max_total_exposure: 5000.0
     daily_loss_limit: 500.0
     emergency_loss_limit: 1000.0
-    gtd_expiry_minutes: 10
+    max_quote_age_seconds: 30
   kelly:
     n_simulations: 10000
     fraction: 0.25
     max_bankroll_pct: 0.20
   fees:
-    taker_fee_cents: 7.0
-    maker_rebate_cents: 0.0
+    taker_fee_coefficient: 0.07
     slippage_cents: 1.0
     min_tradable_edge: 0.03
   telegram:
@@ -119,6 +115,5 @@ realtime:
       - "KXSOCCER"
       - "KXMMA"
   model_cache_refresh_seconds: 300
-  paper_mode: true
   discovery_interval_seconds: 300
   bankroll: 10000.0

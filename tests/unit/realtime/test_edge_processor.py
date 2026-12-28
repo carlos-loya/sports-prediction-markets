@@ -12,7 +12,13 @@ from sports_pipeline.realtime.processors.edge_processor import (
 
 
 def _make_tick(ticker: str = "T1", yes_price: float = 0.50) -> TickEvent:
-    return TickEvent(ticker=ticker, yes_price=yes_price, no_price=1.0 - yes_price)
+    return TickEvent(
+        ticker=ticker,
+        yes_price=yes_price,
+        no_price=1.0 - yes_price,
+        yes_bid=yes_price,
+        yes_ask=yes_price,
+    )
 
 
 class TestModelCache:

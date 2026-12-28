@@ -41,8 +41,8 @@ def create_becker_views(loader: DuckDBLoader, becker_path: str | Path) -> None:
         becker_path: Path to the extracted Becker dataset root.
     """
     becker_path = Path(becker_path)
-    trades_glob = str(becker_path / "kalshi" / "trades" / "*.parquet")
-    markets_glob = str(becker_path / "kalshi" / "markets" / "*.parquet")
+    trades_glob = (becker_path / "kalshi" / "trades" / "*.parquet").as_posix()
+    markets_glob = (becker_path / "kalshi" / "markets" / "*.parquet").as_posix()
     filter_clause = _sports_filter_sql()
 
     conn = loader.get_connection()

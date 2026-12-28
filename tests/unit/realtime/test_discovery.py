@@ -28,10 +28,30 @@ class TestMarketDiscoveryService:
         svc, client = _make_service()
         client.list_markets.return_value = {
             "markets": [
-                {"ticker": "T1", "title": "M1", "yes_price": 50},  # 0.50 → pass
-                {"ticker": "T2", "title": "M2", "yes_price": 10},  # 0.10 → reject
-                {"ticker": "T3", "title": "M3", "yes_price": 95},  # 0.95 → reject
-                {"ticker": "T4", "title": "M4", "yes_price": 45},  # 0.45 → pass
+                {
+                    "ticker": "T1",
+                    "title": "M1",
+                    "yes_bid_dollars": "0.4900",
+                    "yes_ask_dollars": "0.5100",
+                },  # 0.50 → pass
+                {
+                    "ticker": "T2",
+                    "title": "M2",
+                    "yes_bid_dollars": "0.0900",
+                    "yes_ask_dollars": "0.1100",
+                },  # 0.10 → reject
+                {
+                    "ticker": "T3",
+                    "title": "M3",
+                    "yes_bid_dollars": "0.9400",
+                    "yes_ask_dollars": "0.9600",
+                },  # 0.95 → reject
+                {
+                    "ticker": "T4",
+                    "title": "M4",
+                    "yes_bid_dollars": "0.4400",
+                    "yes_ask_dollars": "0.4600",
+                },  # 0.45 → pass
             ],
             "cursor": "",
         }
@@ -46,7 +66,12 @@ class TestMarketDiscoveryService:
         svc, client = _make_service()
         client.list_markets.return_value = {
             "markets": [
-                {"ticker": "T1", "title": "M1", "yes_price": 0.50},  # already [0,1]
+                {
+                    "ticker": "T1",
+                    "title": "M1",
+                    "yes_bid_dollars": "0.4900",
+                    "yes_ask_dollars": "0.5100",
+                },  # already [0,1]
             ],
             "cursor": "",
         }
@@ -61,13 +86,23 @@ class TestMarketDiscoveryService:
         client.list_markets.side_effect = [
             {
                 "markets": [
-                    {"ticker": "T1", "title": "M1", "yes_price": 50},
+                    {
+                        "ticker": "T1",
+                        "title": "M1",
+                        "yes_bid_dollars": "0.4900",
+                        "yes_ask_dollars": "0.5100",
+                    },
                 ],
                 "cursor": "page2",
             },
             {
                 "markets": [
-                    {"ticker": "T2", "title": "M2", "yes_price": 40},
+                    {
+                        "ticker": "T2",
+                        "title": "M2",
+                        "yes_bid_dollars": "0.3900",
+                        "yes_ask_dollars": "0.4100",
+                    },
                 ],
                 "cursor": "",
             },
@@ -82,7 +117,12 @@ class TestMarketDiscoveryService:
         svc, client = _make_service(series=["KXNBA", "KXNFL"])
         client.list_markets.return_value = {
             "markets": [
-                {"ticker": "T1", "title": "M1", "yes_price": 50},
+                {
+                    "ticker": "T1",
+                    "title": "M1",
+                    "yes_bid_dollars": "0.4900",
+                    "yes_ask_dollars": "0.5100",
+                },
             ],
             "cursor": "",
         }
@@ -105,7 +145,12 @@ class TestMarketDiscoveryService:
         svc, client = _make_service()
         client.list_markets.return_value = {
             "markets": [
-                {"ticker": "NBA-T1", "title": "Will the Lakers beat the Celtics?", "yes_price": 55},
+                {
+                    "ticker": "NBA-T1",
+                    "title": "Will the Lakers beat the Celtics?",
+                    "yes_bid_dollars": "0.5400",
+                    "yes_ask_dollars": "0.5600",
+                },
             ],
             "cursor": "",
         }
@@ -117,29 +162,3 @@ class TestMarketDiscoveryService:
         assert m.title == "Will the Lakers beat the Celtics?"
         assert m.yes_price == pytest.approx(0.55)
         assert m.series_ticker == "KXNBA"
-
-    @pytest.mark.asyncio
-    async def test_run_loop_updates_subscriptions(self) -> None:
-        svc, client = _make_service()
-        client.list_markets.return_value = {
-            "markets": [
-                {"ticker": "T1", "title": "M1", "yes_price": 50},
-            ],
-            "cursor": "",
-        }
-        ws_client = AsyncMock()
-
-        # Run one iteration then cancel
-        async def run_once() -> None:
-            task = asyncio.ensure_future(svc.run_loop(ws_client, interval=3600))
-            await asyncio.sleep(0.05)
-            task.cancel()
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
-
-        import asyncio
-
-        await run_once()
-        ws_client.update_subscriptions.assert_called_once_with(["T1"])

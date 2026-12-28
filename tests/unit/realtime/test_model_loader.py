@@ -44,6 +44,17 @@ class TestParseTeamsFromTitle:
         assert result == ("Arsenal", "Liverpool")
 
 
+def _rated_loader() -> ModelCacheLoader:
+    loader = ModelCacheLoader(db_path=None)
+    for sport, teams in {
+        "basketball": ["Lakers", "Celtics", "Warriors", "Suns", "Bucks", "Heat"],
+        "soccer": ["Arsenal", "Liverpool"],
+    }.items():
+        for team in teams:
+            loader._get_elo_model(sport).set_rating(team, 1500)
+    return loader
+
+
 class TestModelCacheLoader:
     def _make_market(
         self,
@@ -60,7 +71,7 @@ class TestModelCacheLoader:
         )
 
     def test_load_populates_cache(self) -> None:
-        loader = ModelCacheLoader(db_path=None)
+        loader = _rated_loader()
         cache = ModelCache()
         markets = [self._make_market()]
 
@@ -75,7 +86,7 @@ class TestModelCacheLoader:
         assert entry.model_uncertainty == 0.05
 
     def test_load_skips_unparseable_titles(self) -> None:
-        loader = ModelCacheLoader(db_path=None)
+        loader = _rated_loader()
         cache = ModelCache()
         markets = [
             self._make_market(ticker="T1", title="Total points over 220.5"),
@@ -89,7 +100,7 @@ class TestModelCacheLoader:
         assert cache.get("T2") is not None
 
     def test_load_soccer_series(self) -> None:
-        loader = ModelCacheLoader(db_path=None)
+        loader = _rated_loader()
         cache = ModelCache()
         markets = [
             self._make_market(
@@ -108,7 +119,7 @@ class TestModelCacheLoader:
 
     def test_load_with_db_ratings(self) -> None:
         """Verify ratings from DB are used when available."""
-        loader = ModelCacheLoader(db_path=None)
+        loader = _rated_loader()
         cache = ModelCache()
 
         # Manually inject ratings
@@ -127,14 +138,14 @@ class TestModelCacheLoader:
         assert entry.model_prob > 0.5
 
     def test_load_empty_markets(self) -> None:
-        loader = ModelCacheLoader(db_path=None)
+        loader = _rated_loader()
         cache = ModelCache()
         count = loader.load([], cache)
         assert count == 0
         assert cache.size == 0
 
     def test_multiple_markets(self) -> None:
-        loader = ModelCacheLoader(db_path=None)
+        loader = _rated_loader()
         cache = ModelCache()
         markets = [
             self._make_market(ticker="T1", title="Will the Lakers beat the Celtics?"),

@@ -6,7 +6,7 @@ All events are serializable to/from JSON for Kafka transport.
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import StrEnum
 
 from pydantic import BaseModel, Field
@@ -30,7 +30,7 @@ class BaseEvent(BaseModel):
     """Base event with common fields."""
 
     event_type: EventType
-    timestamp: datetime = Field(default_factory=datetime.utcnow)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     def to_json(self) -> bytes:
         return self.model_dump_json().encode("utf-8")
@@ -49,8 +49,42 @@ class TickEvent(BaseEvent):
     no_price: float
     yes_bid: float = 0.0
     yes_ask: float = 0.0
+    yes_bid_size: float = 0.0  # contracts
+    yes_ask_size: float = 0.0
     volume: int = 0
     open_interest: int = 0
+
+
+class Quote(BaseModel):
+    """A usable two-sided quote, in cents of the YES contract."""
+
+    yes_bid: float
+    yes_ask: float
+    yes_bid_size: float = 0.0
+    yes_ask_size: float = 0.0
+    timestamp: datetime
+
+    @classmethod
+    def from_tick(cls, tick: TickEvent) -> Quote | None:
+        """None unless 0 < bid <= ask < $1."""
+        if not 0 < tick.yes_bid <= tick.yes_ask < 1:
+            return None
+        return cls(
+            yes_bid=round(tick.yes_bid * 100, 4),
+            yes_ask=round(tick.yes_ask * 100, 4),
+            yes_bid_size=tick.yes_bid_size,
+            yes_ask_size=tick.yes_ask_size,
+            timestamp=tick.timestamp
+            if tick.timestamp.tzinfo
+            else tick.timestamp.replace(tzinfo=UTC),
+        )
+
+    def ask_cents(self, side: str) -> float:
+        """Price to buy ``side`` now. Buying NO takes the YES bid."""
+        return self.yes_ask if side == "yes" else round(100 - self.yes_bid, 4)
+
+    def bid_cents(self, side: str) -> float:
+        return self.yes_bid if side == "yes" else round(100 - self.yes_ask, 4)
 
 
 class TradeEvent(BaseEvent):
@@ -85,12 +119,14 @@ class FillEvent(BaseEvent):
     """A fill on one of our orders."""
 
     event_type: EventType = EventType.FILL
+    trade_id: str = ""
     order_id: str
     ticker: str
     side: str  # "yes" or "no"
     action: str  # "buy" or "sell"
-    price: float
+    price: float  # cents, for the side bought
     count: int
+    fee: float = 0.0  # dollars
     remaining_count: int = 0
 
 
@@ -110,7 +146,8 @@ class EdgeEvent(BaseEvent):
     ticker: str
     market_title: str = ""
     model_prob: float
-    market_prob: float
+    market_prob: float  # mid of the YES quote
+    entry_price: float = 0.0  # dollars to buy the suggested side now
     raw_edge: float
     tradable_edge: float
     kelly_fraction: float

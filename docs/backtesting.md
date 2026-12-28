@@ -1,5 +1,8 @@
 # Backtesting
 
+> Older design notes, partly out of date. The [README](../README.md) says what works; the
+> system only paper trades.
+
 Running backtests, using the Becker dataset, and interpreting calibration analysis.
 
 ## Overview

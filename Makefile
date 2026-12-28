@@ -1,4 +1,4 @@
-.PHONY: install install-dev test lint format check init-db scan-edges backtest airflow-up airflow-down kafka-up kafka-down run-rt download-becker becker-backtest
+.PHONY: install install-dev test lint format check init-db scan-edges backtest kafka-up kafka-down demo run-rt download-becker becker-backtest
 
 install:
 	uv sync
@@ -29,17 +29,14 @@ scan-edges:
 backtest:
 	uv run python scripts/backtest.py
 
-airflow-up:
-	docker compose up -d
-
-airflow-down:
-	docker compose down
-
 kafka-up:
 	docker compose up -d kafka kafka-ui
 
 kafka-down:
-	docker compose down kafka kafka-ui
+	docker compose down
+
+demo:
+	uv run python scripts/demo_paper.py
 
 run-rt:
 	uv run python scripts/run_realtime.py

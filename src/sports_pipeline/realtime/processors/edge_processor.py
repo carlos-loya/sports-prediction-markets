@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 
 from sports_pipeline.realtime.config import RealtimeConfig
-from sports_pipeline.realtime.events import EdgeEvent, TickEvent
+from sports_pipeline.realtime.events import EdgeEvent, Quote, TickEvent
 from sports_pipeline.realtime.processors.entropy_filter import EntropyFilter
 from sports_pipeline.realtime.sizing.empirical_kelly import empirical_kelly
 from sports_pipeline.realtime.sizing.fee_model import compute_tradable_edge, is_tradable
@@ -52,7 +52,7 @@ class ModelCache:
         self._cache[entry.ticker] = entry
 
     def needs_refresh(self) -> bool:
-        return (time.monotonic() - self._last_refresh) > self._refresh_interval
+        return (time.monotonic() - self._last_refresh) >= self._refresh_interval
 
     def mark_refreshed(self) -> None:
         self._last_refresh = time.monotonic()
@@ -97,37 +97,38 @@ class EdgeProcessor:
         if model is None:
             return self._reject(tick, 0.0, 0.0, "no_model")
 
-        market_prob = tick.yes_price
+        age = time.monotonic() - model.updated_at
+        if age > 2 * self._config.model_cache_refresh_seconds:
+            return self._reject(tick, model.model_prob, 0.0, "stale_model")
+
+        quote = Quote.from_tick(tick)
+        if quote is None:
+            return self._reject(tick, model.model_prob, 0.0, "bad_quote")
+        market_prob = (quote.yes_bid + quote.yes_ask) / 200
 
         # 2. Entropy filter
         if not self._entropy_filter.evaluate(tick.ticker, market_prob):
-            return self._reject(
-                tick, model.model_prob, market_prob, "entropy_filter"
-            )
+            return self._reject(tick, model.model_prob, market_prob, "entropy_filter")
 
-        # 3. Compute raw edge
-        raw_edge = model.model_prob - market_prob
-
-        # Determine side
-        if raw_edge > 0:
-            suggested_side = "yes"
-        elif raw_edge < 0:
-            suggested_side = "no"
-            raw_edge = abs(raw_edge)
-        else:
+        # 3. Edge against the price that could actually be paid, on each side
+        yes_price = quote.ask_cents("yes") / 100
+        no_price = quote.ask_cents("no") / 100
+        yes_edge = model.model_prob - yes_price
+        no_edge = (1.0 - model.model_prob) - no_price
+        if yes_edge <= 0 and no_edge <= 0:
             return self._reject(tick, model.model_prob, market_prob, "zero_edge")
-
-        is_yes = suggested_side == "yes"
-        model_prob_for_kelly = model.model_prob if is_yes else (1.0 - model.model_prob)
-        market_price_for_kelly = tick.yes_price if is_yes else (1.0 - tick.yes_price)
+        suggested_side = "yes" if yes_edge >= no_edge else "no"
+        raw_edge = max(yes_edge, no_edge)
+        price = yes_price if suggested_side == "yes" else no_price
+        side_prob = model.model_prob if suggested_side == "yes" else 1.0 - model.model_prob
 
         # 4. Fee adjustment
-        tradable_edge = compute_tradable_edge(raw_edge, self._config.fees)
-        if not is_tradable(raw_edge, self._config.fees):
+        tradable_edge = compute_tradable_edge(raw_edge, price, self._config.fees)
+        if not is_tradable(raw_edge, price, self._config.fees):
             return self._reject(
                 tick,
                 model.model_prob,
-                tick.yes_price,
+                market_prob,
                 "below_min_edge",
                 raw_edge=raw_edge,
                 tradable_edge=tradable_edge,
@@ -136,27 +137,26 @@ class EdgeProcessor:
 
         # 5. Kelly sizing
         kelly_f = empirical_kelly(
-            model_prob=model_prob_for_kelly,
-            market_price=market_price_for_kelly,
+            model_prob=side_prob,
+            market_price=price,
             model_uncertainty=model.model_uncertainty,
             config=self._config.kelly,
         )
-
-        # 6. Confidence level
-        confidence = self._classify_confidence(raw_edge)
 
         self._stats["traded"] += 1
         return EdgeEvent(
             ticker=tick.ticker,
             model_prob=model.model_prob,
-            market_prob=tick.yes_price,
+            market_prob=market_prob,
+            entry_price=price,
             raw_edge=raw_edge,
             tradable_edge=tradable_edge,
             kelly_fraction=kelly_f,
             suggested_side=suggested_side,
-            confidence=confidence,
+            confidence=self._classify_confidence(raw_edge),
             model_name=model.model_name,
             rejected=False,
+            timestamp=tick.timestamp,
         )
 
     def _classify_confidence(self, edge: float) -> str:

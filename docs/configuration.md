@@ -1,5 +1,8 @@
 # Configuration
 
+> Older design notes, partly out of date. The [README](../README.md) says what works; the
+> system only paper trades.
+
 Complete reference for all configuration knobs, defaults, and environment variables.
 
 ## Configuration Loading
@@ -194,7 +197,7 @@ Markets outside this range have low information entropy and are skipped.
 | `realtime.risk.max_total_exposure` | 5000.0 | Max total dollar exposure |
 | `realtime.risk.daily_loss_limit` | 500.0 | Daily loss limit (triggers cancel all) |
 | `realtime.risk.emergency_loss_limit` | 1000.0 | Emergency loss (triggers shutdown) |
-| `realtime.risk.gtd_expiry_minutes` | 10 | Good-Til-Date order expiry |
+| `realtime.risk.max_quote_age_seconds` | 30 | Older quotes are not traded on |
 
 ### Kelly (Real-Time)
 
@@ -212,8 +215,7 @@ Markets outside this range have low information entropy and are skipped.
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `realtime.fees.taker_fee_cents` | 7.0 | Kalshi taker fee per contract (cents) |
-| `realtime.fees.maker_rebate_cents` | 0.0 | Maker rebate (cents, currently 0) |
+| `realtime.fees.taker_fee_coefficient` | 0.07 | Taker fee is this times price x (1 - price), dollars |
 | `realtime.fees.slippage_cents` | 1.0 | Expected slippage per contract (cents) |
 | `realtime.fees.min_tradable_edge` | 0.03 | Minimum edge after fees to trade (3%) |
 
@@ -240,7 +242,6 @@ Bot token and chat ID come from environment variables (see below).
 | Key | Default | Description |
 |-----|---------|-------------|
 | `realtime.model_cache_refresh_seconds` | 300 | How often to reload models from DuckDB |
-| `realtime.paper_mode` | true | Paper trading (no real orders) |
 | `realtime.discovery_interval_seconds` | 300 | How often to discover new markets |
 | `realtime.bankroll` | 10000.0 | Starting bankroll for Kelly sizing |
 
@@ -265,7 +266,6 @@ Example `config/settings.prod.yaml`:
 
 ```yaml
 realtime:
-  paper_mode: false
   bankroll: 25000.0
   risk:
     daily_loss_limit: 1000.0

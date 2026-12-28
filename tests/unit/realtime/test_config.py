@@ -21,7 +21,7 @@ class TestRealtimeConfig:
         assert config.market_maker.enabled is False
         assert config.risk.daily_loss_limit == 500.0
         assert config.kelly.n_simulations == 10000
-        assert config.fees.taker_fee_cents == 7.0
+        assert config.fees.taker_fee_coefficient == 0.07
         assert config.telegram.enabled is False
 
     def test_custom_values(self):
@@ -58,6 +58,5 @@ class TestMarketMakerConfig:
 class TestFeeConfig:
     def test_default_fees(self):
         config = FeeConfig()
-        assert config.taker_fee_cents == 7.0
-        assert config.maker_rebate_cents == 0.0
+        assert config.taker_fee_coefficient == 0.07
         assert config.min_tradable_edge > 0

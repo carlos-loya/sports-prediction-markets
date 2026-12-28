@@ -46,6 +46,11 @@ class KillSwitch:
     def triggered_reasons(self) -> list[str]:
         return self._triggered_reasons.copy()
 
+    def trip(self, reason: str) -> None:
+        """Stop all trading: something is unknown."""
+        if self.state != KillSwitchState.TRIGGERED_L3:
+            self._trigger_l3(reason)
+
     def on_vpin_update(self, vpin: float) -> RiskAlertEvent | None:
         """Check VPIN threshold (Layer 2)."""
         if vpin >= 0.6:
@@ -56,9 +61,7 @@ class KillSwitch:
         """Track errors and trigger if too many (Layer 2)."""
         self.error_count += 1
         if self.error_count >= self.max_errors:
-            return self._trigger_l2(
-                f"Too many errors ({self.error_count}): {error}"
-            )
+            return self._trigger_l2(f"Too many errors ({self.error_count}): {error}")
         return None
 
     def on_ws_disconnect(self) -> RiskAlertEvent:
@@ -67,14 +70,12 @@ class KillSwitch:
 
     def on_daily_loss(self, daily_pnl: float) -> RiskAlertEvent | None:
         """Check daily loss against emergency limit (Layer 3)."""
-        if daily_pnl < -self.config.emergency_loss_limit:
-            return self._trigger_l3(
-                f"Emergency loss limit: ${daily_pnl:.2f}"
-            )
-        if daily_pnl < -self.config.daily_loss_limit:
-            return self._trigger_l2(
-                f"Daily loss limit: ${daily_pnl:.2f}"
-            )
+        if daily_pnl <= -self.config.emergency_loss_limit:
+            if self.state == KillSwitchState.TRIGGERED_L3:
+                return None
+            return self._trigger_l3(f"Emergency loss limit: ${daily_pnl:.2f}")
+        if daily_pnl <= -self.config.daily_loss_limit and self.is_active:
+            return self._trigger_l2(f"Daily loss limit: ${daily_pnl:.2f}")
         return None
 
     def reset(self) -> None:
