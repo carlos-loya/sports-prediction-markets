@@ -1,7 +1,8 @@
-"""RSA signing for Kalshi WebSocket authentication.
+"""Kalshi request signing (RSA keys), for the WebSocket handshake and read-only REST calls.
 
-Kalshi WS auth requires signing a timestamp with the RSA private key.
-The signature is sent as part of the login command.
+https://docs.kalshi.com/getting_started/api_keys (checked 2026-12-28): sign
+timestamp_ms + method + path with RSA-PSS and SHA-256, salt length equal to the digest length.
+Tested with generated keys only. It has never been run against Kalshi.
 """
 
 from __future__ import annotations
@@ -23,31 +24,22 @@ def load_private_key(key_path: str) -> rsa.RSAPrivateKey:
     return key
 
 
-def sign_ws_auth(
+def signed_headers(
     private_key: rsa.RSAPrivateKey,
     api_key_id: str,
+    method: str,
+    path: str,
     timestamp_ms: int | None = None,
-) -> dict[str, str | int]:
-    """Create a signed authentication payload for the Kalshi WebSocket.
-
-    Returns a dict with fields ready to include in the WS login command:
-        {"id": <msg_id>, "cmd": "login", "api_key": ..., "timestamp": ..., "signature": ...}
-    """
-    if timestamp_ms is None:
-        timestamp_ms = int(time.time() * 1000)
-
-    # Kalshi expects: sign(timestamp_ms + "\n" + api_key_id)
-    message = f"{timestamp_ms}\n{api_key_id}".encode()
-
+) -> dict[str, str]:
+    """The three KALSHI-ACCESS headers for one request."""
+    timestamp = str(timestamp_ms if timestamp_ms is not None else int(time.time() * 1000))
     signature = private_key.sign(
-        message,
-        padding.PKCS1v15(),
+        f"{timestamp}{method}{path}".encode(),
+        padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=padding.PSS.DIGEST_LENGTH),
         hashes.SHA256(),
     )
-    sig_b64 = base64.b64encode(signature).decode("ascii")
-
     return {
-        "api_key": api_key_id,
-        "timestamp": timestamp_ms,
-        "signature": sig_b64,
+        "KALSHI-ACCESS-KEY": api_key_id,
+        "KALSHI-ACCESS-TIMESTAMP": timestamp,
+        "KALSHI-ACCESS-SIGNATURE": base64.b64encode(signature).decode("ascii"),
     }

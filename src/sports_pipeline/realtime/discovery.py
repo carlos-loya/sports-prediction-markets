@@ -7,12 +7,10 @@ Runs periodically to pick up new markets.
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 
 from sports_pipeline.realtime.config import EntropyConfig, TargetSeriesConfig
 from sports_pipeline.realtime.execution.kalshi_rest import AsyncKalshiClient
-from sports_pipeline.realtime.websocket.client import KalshiWebSocketClient
 from sports_pipeline.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -67,15 +65,20 @@ class MarketDiscoveryService:
         while True:
             resp = await self._client.list_markets(
                 series_ticker=series_ticker,
-                status="active",
+                status="open",
                 cursor=cursor,
                 limit=100,
             )
             for m in resp.get("markets", []):
-                yes_price = m.get("yes_price", 0)
-                # Kalshi returns price in cents (1-99); normalize to [0,1]
-                if isinstance(yes_price, (int, float)) and yes_price > 1:
-                    yes_price = yes_price / 100.0
+                # Current Kalshi fields: dollar strings. The mid is used to filter.
+                try:
+                    bid = float(m["yes_bid_dollars"])
+                    ask = float(m["yes_ask_dollars"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if not 0 < bid <= ask < 1:
+                    continue
+                yes_price = (bid + ask) / 2
 
                 if self._min_price <= yes_price <= self._max_price:
                     markets.append(
@@ -97,27 +100,3 @@ class MarketDiscoveryService:
             found=len(markets),
         )
         return markets
-
-    async def run_loop(
-        self,
-        ws_client: KalshiWebSocketClient,
-        interval: int = 300,
-    ) -> None:
-        """Periodically discover markets and update WS subscriptions.
-
-        Args:
-            ws_client: WebSocket client to update with new tickers.
-            interval: Seconds between discovery runs.
-        """
-        while True:
-            try:
-                markets = await self.discover()
-                tickers = [m.ticker for m in markets]
-                if tickers:
-                    await ws_client.update_subscriptions(tickers)
-                    log.info("subscriptions_updated", count=len(tickers))
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("discovery_loop_error")
-            await asyncio.sleep(interval)

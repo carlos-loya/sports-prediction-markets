@@ -20,11 +20,7 @@ log = get_logger(__name__)
 # Series ticker → sport mapping
 SERIES_SPORT_MAP: dict[str, str] = {
     "KXNBA": "basketball",
-    "KXNFL": "basketball",  # football uses same Elo structure
-    "KXMLB": "basketball",
-    "KXNHL": "basketball",
     "KXSOCCER": "soccer",
-    "KXMMA": "basketball",
 }
 
 # Regex patterns to extract two teams from Kalshi market titles.
@@ -93,9 +89,7 @@ class ModelCacheLoader:
             from sports_pipeline.loaders.duckdb_loader import DuckDBLoader
 
             loader = DuckDBLoader(db_path=self._db_path)
-            df = loader.query(
-                "SELECT team, sport, rating FROM gold.elo_ratings"
-            )
+            df = loader.query("SELECT team, sport, rating FROM gold.elo_ratings")
             for _, row in df.iterrows():
                 sport = row["sport"]
                 model = self._get_elo_model(sport)
@@ -149,8 +143,14 @@ class ModelCacheLoader:
             return None
 
         home_team, away_team = teams
-        sport = SERIES_SPORT_MAP.get(market.series_ticker, "basketball")
+        sport = SERIES_SPORT_MAP.get(market.series_ticker)
+        if sport is None:
+            return None
         model = self._get_elo_model(sport)
+        # An unrated team would get the default rating, which looks like an edge but is a guess.
+        if home_team not in model.ratings or away_team not in model.ratings:
+            log.debug("team_not_rated", ticker=market.ticker)
+            return None
         prediction = model.predict(home_team, away_team)
 
         # For game outcome markets, model_prob = home team win probability

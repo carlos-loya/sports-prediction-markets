@@ -25,6 +25,7 @@ from sports_pipeline.realtime.processors.edge_processor import (
     ModelCache,
     ModelCacheEntry,
 )
+from sports_pipeline.realtime.sizing.fee_model import fee_per_contract, taker_fee
 from sports_pipeline.utils.logging import get_logger
 
 log = get_logger(__name__)
@@ -154,7 +155,7 @@ class TradeStreamReplayer:
 
         home_team, away_team = teams
         series = _detect_series(ticker)
-        sport = SERIES_SPORT_MAP.get(series, "basketball")
+        sport = SERIES_SPORT_MAP.get(series, "basketball")  # unrated teams
         elo = self._get_elo_model(sport)
         prediction = elo.predict(home_team, away_team)
         model_prob = prediction["home_win"]
@@ -202,6 +203,9 @@ class TradeStreamReplayer:
                 ticker=ticker,
                 yes_price=yes_price,
                 no_price=no_price,
+                # The data has trades, not quotes: assume both sides trade at this price.
+                yes_bid=yes_price,
+                yes_ask=yes_price,
                 timestamp=ts,
             )
 
@@ -210,25 +214,17 @@ class TradeStreamReplayer:
             if edge_event.rejected:
                 continue
 
-            # Simulate the bet
+            # One bet per market, in whole contracts, paying the taker fee
             kelly = edge_event.kelly_fraction
-            bet_amount = bankroll * kelly
-
-            if bet_amount <= 0:
-                continue
-
-            # Resolve P&L
             side = edge_event.suggested_side
-            if side == "yes":
-                if outcome_yes:
-                    pnl = bet_amount * (1.0 / yes_price - 1)
-                else:
-                    pnl = -bet_amount
-            else:
-                if not outcome_yes:
-                    pnl = bet_amount * (1.0 / no_price - 1) if no_price > 0 else 0
-                else:
-                    pnl = -bet_amount
+            price = edge_event.entry_price
+            count = int(bankroll * kelly / (price + fee_per_contract(price, self._config.fees)))
+            if count < 1:
+                continue
+            fee = taker_fee(price, count, self._config.fees)
+            bet_amount = count * price + fee
+            won_bet = outcome_yes if side == "yes" else not outcome_yes
+            pnl = (count if won_bet else 0) - bet_amount
 
             bankroll += pnl
 
@@ -251,5 +247,6 @@ class TradeStreamReplayer:
                 "won": pnl > 0,
                 "result": result,
             })
+            break
 
         return results

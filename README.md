@@ -1,162 +1,90 @@
 # Sports Prediction Markets
 
-Edge detection and automated trading pipeline for sports prediction markets on Kalshi. Combines batch statistical modeling (Elo, Poisson, pace-adjusted, ensemble) with a real-time event-driven system that detects mispricings, sizes positions via Kelly criterion, and executes through a WebSocket/Kafka architecture.
+A learning project: estimate the probability of a sports result, compare it with the price on the
+Kalshi prediction market, and push a would-be trade through sizing and risk checks. **It only
+paper trades.** It has no code that can place a real order, nothing in it has been verified against
+Kalshi with a real account, and it has no record of making money. The point is to learn how such a
+system is put together and how it fails. Market prices are a benchmark, not an income.
 
-## Architecture
+## Try it
 
-```mermaid
-graph TD
-    subgraph Sources["Data Sources"]
-        FBref["FBref<br/>(soccer)"]
-        NBA["nba_api<br/>(NBA)"]
-        Kalshi["Kalshi API<br/>(markets)"]
-    end
-
-    subgraph Medallion["Medallion Architecture"]
-        Bronze["Bronze Layer<br/>Extractors → Raw Parquet"]
-        Silver["Silver Layer<br/>Transformers → Cleaned + Validated"]
-        Gold["Gold Layer<br/>DuckDB (11 tables, 3 views)"]
-    end
-
-    FBref --> Bronze
-    NBA --> Bronze
-    Kalshi --> Bronze
-    Bronze --> Silver
-    Silver --> Gold
-
-    subgraph Batch["Batch Models"]
-        Elo
-        Poisson
-        PaceAdj["Pace-Adjusted"]
-        Props["Player Props"]
-        Logistic
-        Ensemble
-    end
-
-    subgraph RT["Real-Time Pipeline"]
-        WS["Kalshi WS"] --> KafkaRT["Kafka"] --> Edge["EdgeProcessor"] --> Kelly
-        Kelly --> OrderMgr["OrderManager<br/>Paper / Live"]
-        VPIN["VPIN Monitor"]
-        Risk["Risk Mgmt"]
-        Telegram["Telegram Alerts"]
-    end
-
-    Gold --> Batch
-    Gold --> RT
-```
-
-## Quickstart
-
-**Prerequisites:** Python 3.11+, [uv](https://docs.astral.sh/uv/), Docker (for Kafka/Airflow)
+Needs [uv](https://docs.astral.sh/uv/). No account, network data, Kafka or database.
 
 ```bash
-# Install dependencies
-make install
-
-# Initialize DuckDB schema (11 tables + views)
-make init-db
-
-# Run batch edge detection scan
-make scan-edges
-
-# Run backtest on historical edge signals
-make backtest
-
-# Start Kafka + Kafka UI
-make kafka-up
-
-# Start real-time pipeline (paper mode by default)
-make run-rt
-
-# Download Becker dataset and run historical backtest
-make download-becker
-make becker-backtest
-
-# Start full Airflow stack
-make airflow-up
-# Airflow UI: http://localhost:8080 (admin/admin)
-# Kafka UI:   http://localhost:8081
+uv sync --extra dev
+uv run python scripts/demo_paper.py   # invented prices and probabilities
+uv run pytest
 ```
 
-## Key Commands
+The demo sizes an order, fills it in simulation, refuses a second order on the same market, books
+a loss at settlement and lets the daily loss limit stop further trading.
 
-| Command | Description |
-|---------|-------------|
-| `make install` | Install production dependencies via uv |
-| `make install-dev` | Install with dev extras (pytest, ruff, mypy, jupyter) |
-| `make test` | Run all tests with pytest |
-| `make test-cov` | Run tests with HTML coverage report |
-| `make lint` | Lint with ruff |
-| `make format` | Auto-format with ruff |
-| `make check` | Lint + test |
-| `make init-db` | Create DuckDB schema |
-| `make scan-edges` | Batch edge detection scan |
-| `make backtest` | Backtest historical edges |
-| `make run-rt` | Start real-time pipeline |
-| `make kafka-up` | Start Kafka + Kafka UI |
-| `make kafka-down` | Stop Kafka |
-| `make airflow-up` | Start full Airflow + Postgres stack |
-| `make airflow-down` | Stop Airflow |
-| `make download-becker` | Download Becker prediction market dataset |
-| `make becker-backtest` | Run backtest against Becker historical data |
+## What works
 
-## Project Structure
+281 tests, run on Linux and Windows in CI. They use fakes; none talks to an outside service.
 
+- **One order path.** Every order goes through `OrderManager`: kill switch, fresh quote, one
+  entry per market, position limit (contracts), exposure limit (dollars), daily loss limit.
+- **Fails closed.** No order if a check raises, the quote is missing, one-sided or older than 30
+  seconds, or a team has no rating. An order with an unknown outcome (timeout, dropped
+  connection) is not retried: it stops all trading until restart.
+- **Simulated fills.** Immediate-or-cancel at the best ask, limited to the size quoted there,
+  with an estimated taker fee. Fills and settlements update positions and profit and loss.
+- **Sizing.** Fractional Kelly on the price actually payable for YES or NO, fee included.
+- **Kalshi formats.** The order body, request signing, ticker and settlement messages follow
+  Kalshi's public docs as read on 2026-12-28, and are tested against examples of them only.
+- **Real-time app.** `app.py` connects these through Kafka. A test runs it with in-memory
+  stand-ins for Kafka and Kalshi, including Ctrl+C.
+- **Models.** Elo and Poisson have unit tests of the arithmetic. Pace-adjusted, logistic,
+  player-prop and ensemble classes exist untested. None has been shown to beat the market.
+
+## What does not work yet
+
+- **No real signals.** Elo ratings come only from an old Airflow DAG whose soccer source,
+  FBref, blocks scripts, so the real-time app finds no rated teams and orders nothing.
+- **Matching a market to a team is unchecked.** It assumes the first team named in the title is
+  what "yes" means. That has not been verified against real Kalshi titles or series tickers.
+- **Batch edge scan** (`scripts/scan_edges.py`) has no model connected and finds nothing.
+- **Backtests** are not evidence of anything. `scripts/backtest.py` has no resolved signals to
+  read. `scripts/run_becker_backtest.py` (needs a ~36 GB download) uses unrated teams, treats
+  each trade price as both bid and ask, and has not been run on the full data.
+- **Built but not connected:** market maker, VPIN, Bayesian updater, spread monitor.
+- **Data extraction:** the FBref extractor cannot work; the Kalshi extractor and DAGs have not
+  been updated to the current API and are not run anywhere. There is no Airflow setup here.
+
+## Not production grade
+
+- No live gateway, and no reconciliation of positions or balance with the exchange.
+- Positions, the daily loss and the kill switch are held in memory: a restart forgets them.
+- Entry only: no selling or cancelling. Positions are held to settlement.
+- Fills assume no queue, latency or market impact. Some Kalshi series charge other fees, whole
+  contracts only are used, and RSA keys only (not Ed25519).
+- The rejected-signal log is best effort, and `orders` and `risk` topics are unused.
+
+## Next steps
+
+1. Take ratings and results from [sports-data-pipeline](https://github.com/carlos-loya/sports-data-pipeline)
+   in place of FBref.
+2. Score a model against market prices (Brier score) on settled games before trusting an edge.
+3. Verify market titles and tickers against public Kalshi market data.
+4. Persist the paper ledger.
+
+## Running the real-time app (paper)
+
+```bash
+docker compose up -d                      # Kafka, reachable from this PC only
+uv run python scripts/init_duckdb.py
+uv run python scripts/run_realtime.py     # Ctrl+C to stop
 ```
-├── config/
-│   └── settings.yaml           # All configuration defaults
-├── dags/                       # Airflow DAGs
-│   ├── sports_data_dag.py      # Daily FBref + NBA ingestion
-│   ├── kalshi_markets_dag.py   # Hourly Kalshi market snapshots
-│   ├── edge_detection_dag.py   # 2-hourly edge detection
-│   └── maintenance_dag.py      # Weekly DuckDB maintenance
-├── scripts/                    # CLI entrypoints
-├── src/sports_pipeline/
-│   ├── analytics/              # Probability models (Elo, Poisson, ensemble, etc.)
-│   ├── backtesting/            # Simulator, replayer, calibration analysis
-│   ├── edge_detection/         # Batch edge detector, filters, Kelly
-│   ├── extractors/             # FBref, NBA, Kalshi data extractors
-│   ├── loaders/                # DuckDB loader, schema, Becker views
-│   ├── models/                 # Pydantic/Pandera schemas (bronze/silver/gold)
-│   ├── quality/                # Data quality checks
-│   ├── realtime/               # Event-driven trading system
-│   │   ├── alerts/             # Telegram bot
-│   │   ├── execution/          # Order manager, Kalshi REST client
-│   │   ├── kafka/              # Producer, consumer, topic configs
-│   │   ├── logging/            # Trade logger with DuckDB flush
-│   │   ├── processors/         # Edge, VPIN, entropy, market maker, Bayesian
-│   │   ├── risk/               # Risk manager, 3-layer kill switch
-│   │   ├── sizing/             # Empirical Kelly, fee model
-│   │   └── websocket/          # Kalshi WS client, auth, orderbook sync
-│   ├── storage/                # Parquet store, path helpers
-│   ├── transformers/           # Bronze → silver transformers
-│   └── utils/                  # Logging, rate limiting, retry
-├── tests/                      # 258 passing tests
-├── docker-compose.yml          # Kafka, PostgreSQL, Airflow, Kafka UI
-├── Makefile                    # All commands
-└── pyproject.toml              # Dependencies and tool config
-```
 
-## Documentation
+It asks Kalshi for its market list; live prices need API credentials (`.env.example`). It has
+not been run against a real Kafka broker since these changes.
 
-| Document | Description |
-|----------|-------------|
-| [Architecture](docs/architecture.md) | System design, medallion layers, DuckDB schema, Kafka topics |
-| [Models](docs/models.md) | Probability models, Elo math, Poisson, calibration, edge detection |
-| [Real-Time System](docs/realtime.md) | WebSocket, Kafka, EdgeProcessor, VPIN, risk management |
-| [Backtesting](docs/backtesting.md) | Running backtests, Becker dataset, calibration analysis |
-| [Configuration](docs/configuration.md) | Every config knob, defaults, environment variables |
-| [Development](docs/development.md) | Dev setup, testing, linting, adding new models |
+## Layout
 
-## Tech Stack
+`src/sports_pipeline/`: `realtime/` (the app: `execution/`, `risk/`, `processors/`, `sizing/`,
+`websocket/`), `analytics/` (models), `backtesting/`, `edge_detection/`, `extractors/`,
+`transformers/`, `loaders/`. Settings are in `config/settings.yaml`.
 
-- **Python 3.11+** with **uv** for dependency management
-- **DuckDB** — analytical database (gold layer, parquet queries)
-- **Apache Kafka** — event streaming between real-time components
-- **Apache Airflow** — DAG orchestration for batch pipelines
-- **Pydantic** — configuration and schema validation
-- **Pandera** — DataFrame schema enforcement
-- **scikit-learn / scipy** — statistical modeling and calibration
-- **websockets + aiohttp + aiokafka** — async real-time stack
-- **structlog** — structured JSON logging
-- **Docker Compose** — Kafka, PostgreSQL, Airflow, Kafka UI
+[How the real-time path works](docs/realtime.md). The other files in `docs/` are older design
+notes and are partly out of date.

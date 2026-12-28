@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from sports_pipeline.realtime.config import RiskConfig
-from sports_pipeline.realtime.events import RiskLevel
+from sports_pipeline.realtime.events import FillEvent, RiskLevel
 from sports_pipeline.realtime.risk.kill_switch import KillSwitch, KillSwitchState
 from sports_pipeline.realtime.risk.risk_manager import RiskManager
 
@@ -19,43 +21,51 @@ class TestRiskManager:
         )
         return RiskManager(config)
 
+    def _fill(self, mgr, ticker, count, price=50.0):
+        mgr.apply_fill(
+            FillEvent(
+                order_id="o", ticker=ticker, side="yes", action="buy", price=price, count=count
+            )
+        )
+
     def test_normal_state(self):
         mgr = self._make_manager()
-        mgr.update_position("T1", 50)
+        self._fill(mgr, "T1", 50)
         assert mgr.check() is None
         assert mgr.level == RiskLevel.NORMAL
 
     def test_position_limit_breach(self):
         mgr = self._make_manager()
-        mgr.update_position("T1", 150)
+        self._fill(mgr, "T1", 150)
         alert = mgr.check()
-        assert alert is not None
-        assert alert.level == RiskLevel.ELEVATED
-        assert alert.ticker == "T1"
-        assert alert.action == "cancel_ticker"
+        assert (alert.level, alert.ticker, alert.action) == (
+            RiskLevel.ELEVATED,
+            "T1",
+            "cancel_ticker",
+        )
 
     def test_exposure_limit_breach(self):
         mgr = self._make_manager()
-        for i in range(60):
-            mgr.update_position(f"T{i}", 90)
+        for i in range(120):
+            self._fill(mgr, f"T{i}", 90)  # $45 each
         alert = mgr.check()
-        assert alert is not None
-        assert alert.level == RiskLevel.CRITICAL
-        assert alert.action == "cancel_all"
+        assert (alert.level, alert.action) == (RiskLevel.CRITICAL, "cancel_all")
 
-    def test_daily_loss_breach(self):
+    def test_daily_loss_breach_and_reset(self):
         mgr = self._make_manager()
-        mgr.update_pnl(-600.0)
-        alert = mgr.check()
-        assert alert is not None
-        assert alert.level == RiskLevel.CRITICAL
-
-    def test_reset_daily(self):
-        mgr = self._make_manager()
-        mgr.update_pnl(-600.0)
+        self._fill(mgr, "T1", 1200)
+        mgr.settle("T1", "no")
+        assert mgr.check().level == RiskLevel.CRITICAL
         mgr.reset_daily()
-        assert mgr.state.daily_pnl == 0.0
+        assert mgr.daily_pnl == 0.0
         assert mgr.level == RiskLevel.NORMAL
+
+    def test_sell_fill_is_refused(self):
+        mgr = self._make_manager()
+        with pytest.raises(ValueError):
+            mgr.apply_fill(
+                FillEvent(order_id="o", ticker="T1", side="yes", action="sell", price=50, count=1)
+            )
 
 
 class TestKillSwitch:

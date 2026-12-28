@@ -1,5 +1,8 @@
 # Development
 
+> Older design notes, partly out of date. The [README](../README.md) says what works; the
+> system only paper trades.
+
 Developer setup, testing, linting, and project conventions.
 
 ## Prerequisites
@@ -27,7 +30,7 @@ make check
 
 ## Running Tests
 
-258 tests across unit and integration suites.
+Unit tests; see the README for the current count.
 
 ```bash
 # Run all tests
@@ -218,27 +221,9 @@ class YourModel(BaseProbabilityModel):
 4. Add unit tests in `tests/unit/realtime/`
 5. Add any new config to `RealtimeConfig` in `realtime/config.py`
 
-## Docker Services
+## Services
 
-```bash
-# Start everything (Kafka, PostgreSQL, Airflow)
-make airflow-up
-
-# Start just Kafka + UI
-make kafka-up
-
-# Stop everything
-make airflow-down
-```
-
-### Service URLs
-
-| Service | URL | Credentials |
-|---------|-----|-------------|
-| Airflow | http://localhost:8080 | admin / admin |
-| Kafka UI | http://localhost:8081 | — |
-| PostgreSQL | localhost:5432 | airflow / airflow |
-| Kafka | localhost:9092 | — |
+`docker compose up -d` starts Kafka and Kafka UI (http://localhost:8081).
 
 ## Scripts
 
